@@ -1,0 +1,59 @@
+stateDiagram-v2
+    [*] --> Validating : POST /api/v1/shorten
+
+    state Validating {
+        [*] --> FormatCheck
+        FormatCheck --> BlocklistCheck : REQ-SHORT-006 passed
+        FormatCheck --> [*] : 400 INVALID_URL
+        BlocklistCheck --> DuplicateCheck : REQ-SHORT-007 passed
+        BlocklistCheck --> [*] : 422 MALICIOUS_URL
+        DuplicateCheck --> ExpiryValidation : New URL
+        DuplicateCheck --> [*] : REQ-SHORT-005 duplicate (200)
+        ExpiryValidation --> CodeGeneration : REQ-SHORT-012 valid
+        ExpiryValidation --> [*] : 400 past expiry
+        CodeGeneration --> Persisting : REQ-SHORT-002 unique code
+        Persisting --> [*] : REQ-SHORT-003 saved (201)
+    }
+
+    Validating --> Active : New URL created
+
+    state Active {
+        [*] --> Idle
+        Idle --> RedirectFlow : GET /{short_code}
+        RedirectFlow --> Idle : Done
+
+        state RedirectFlow {
+            [*] --> CheckExpiry
+            CheckExpiry --> SchemeCheck : REQ-SHORT-013 not expired
+            CheckExpiry --> ExpiredExit : Expired
+            SchemeCheck --> IncrementClicks : CR-001 valid scheme
+            SchemeCheck --> InvalidExit : Invalid scheme (400)
+            IncrementClicks --> UpdateLastAccessed : REQ-SHORT-008
+            UpdateLastAccessed --> RecordReferrer : REQ-SHORT-009
+            RecordReferrer --> [*] : REQ-SHORT-010 done, 302 redirect
+        }
+    }
+
+    Active --> Expired : expires_at reached (checked on next redirect)
+    Active --> Deleted : DELETE /api/v1/shorten/{code}
+
+    state Expired {
+        [*] --> BlockRedirect
+        BlockRedirect --> [*] : REQ-SHORT-013 returns 410
+    }
+
+    Expired --> Deleted : DELETE /api/v1/shorten/{code}
+
+    Deleted --> [*] : REQ-SHORT-003 cascade delete
+
+    note right of Active
+        REQ-SHORT-011: Analytics retrievable
+        via GET /api/v1/analytics/{code}
+        in Active or Expired states
+    end note
+
+    note left of Expired
+        Click count NOT incremented
+        last_accessed NOT updated
+        Referrer NOT recorded
+    end note

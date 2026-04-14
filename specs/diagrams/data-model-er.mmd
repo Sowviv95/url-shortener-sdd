@@ -1,0 +1,20 @@
+erDiagram
+    shortened_urls {
+        int id PK "Autoincrement"
+        varchar_10 short_code UK "REQ-SHORT-002: Unique index"
+        text original_url "REQ-SHORT-003, REQ-SHORT-005: Indexed"
+        datetime created_at "NFR-SHORT-008: UTC, server default"
+        datetime expires_at "REQ-SHORT-012: Nullable"
+        int click_count "REQ-SHORT-008: Default 0"
+        datetime last_accessed_at "REQ-SHORT-009: Nullable"
+        boolean is_active "Internal soft-delete flag"
+    }
+
+    referrer_stats {
+        int id PK "Autoincrement"
+        int url_id FK "CASCADE on delete"
+        varchar_2048 referrer "REQ-SHORT-010: Nullable for direct traffic"
+        int count "REQ-SHORT-010: Default 1"
+    }
+
+    shortened_urls ||--o{ referrer_stats : "REQ-SHORT-010: one-to-many"

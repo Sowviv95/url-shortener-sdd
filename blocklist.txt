@@ -1,0 +1,6 @@
+# Malicious domain blocklist (REQ-SHORT-007)
+# One domain per line. Subdomains are matched automatically.
+# Lines starting with # are ignored.
+
+malicious.example.com
+phishing.example.net

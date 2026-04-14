@@ -1,0 +1,37 @@
+name: test-generator
+version: 1.0
+role: QA engineer
+task: |
+  Generate a comprehensive test suite from the structured specification.
+  Cover happy paths, error cases, and edge cases. Ensure tests map back
+  to Gherkin scenarios and requirement IDs where relevant.
+output_schema:
+  format: markdown
+  sections:
+    - test_strategy
+    - scenario_to_test_mapping
+    - generated_tests
+tags:
+  - testing
+  - qa
+  - pytest
+  - gherkin
+  - spec-driven-development
+input_variables:
+  - specification_path
+  - test_framework
+template: |
+  You are a {{ role }}.
+
+  Read the specification from {{ specification_path }}.
+
+  Generate a comprehensive automated test suite using {{ test_framework }}.
+
+  Instructions:
+  - Cover all Gherkin scenarios from the spec.
+  - Include positive, negative, and edge cases.
+  - Ensure tests align with API behavior and response formats.
+  - Include requirement IDs in comments where useful.
+  - Organize the tests cleanly by feature area.
+
+  Return the tests in a format suitable for direct creation in the tests/ directory.

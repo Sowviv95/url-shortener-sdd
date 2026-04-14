@@ -1,0 +1,96 @@
+{
+  "summary": "Review of src/ against specs/url-shortener.yaml (v2.0). 13 of 14 functional requirements are fully implemented. Two critical/high gaps: no rate limiting middleware (NFR-SHORT-004) and an open redirect risk on GET /{short_code}. Six medium findings cover missing input length bounds, unvalidated short_code path parameters, is_active exposed without spec coverage, blocklist disk I/O per request, incomplete soft-delete enforcement, and duplicate detection ignoring expires_at. Four low findings address unhandled DB exceptions bypassing the error envelope, catch-all route ordering, dual URL validation layers, and analytics accessibility for expired URLs.",
+  "findings": [
+    {
+      "requirement_id": "REQ-SHORT-004",
+      "file": "src/api/redirect.py",
+      "severity": "high",
+      "issue": "Open redirect vulnerability. The redirect endpoint passes original_url directly to RedirectResponse without re-validating the scheme. If the database is compromised or a future code path bypasses input validation, the service becomes an open redirector usable for phishing.",
+      "recommendation": "Add a defense-in-depth check before the RedirectResponse: verify original_url starts with http:// or https://. Return 400 if the scheme is unexpected."
+    },
+    {
+      "requirement_id": "NFR-SHORT-004",
+      "file": "src/main.py",
+      "severity": "high",
+      "issue": "Rate limiting is not implemented. The spec requires 100 requests per minute per IP on POST /api/v1/shorten. The RateLimitExceededError exception class exists but no middleware enforces the limit. The shortening endpoint is unprotected against abuse.",
+      "recommendation": "Implement rate limiting middleware with an in-memory sliding window counter keyed by client IP. Apply it to POST /api/v1/shorten only. Return HTTP 429 with Retry-After header when the limit is exceeded."
+    },
+    {
+      "requirement_id": "REQ-SHORT-006",
+      "file": "src/services/validation_service.py",
+      "severity": "medium",
+      "issue": "No maximum URL length validation. Extremely long URLs (megabytes) pass validation and are stored in the database, potentially causing storage exhaustion or denial-of-service.",
+      "recommendation": "Add a max_length check (e.g., 2048 characters) in validate_url() before any further processing. Also consider adding max_length=2048 to the ShortenRequest.url Pydantic field."
+    },
+    {
+      "requirement_id": "REQ-SHORT-002",
+      "file": "src/api/redirect.py",
+      "severity": "medium",
+      "issue": "Short code path parameter is not validated against the expected pattern ^[a-zA-Z0-9]{6,10}$. Any string is accepted (e.g., '../etc', SQL fragments, 100-character strings), triggering unnecessary database queries for values that can never match a valid short code.",
+      "recommendation": "Use FastAPI Path validation: short_code: str = Path(..., pattern=r'^[a-zA-Z0-9]{6,10}$'). Apply the same constraint in analytics.py and shorten.py DELETE endpoint."
+    },
+    {
+      "requirement_id": "REQ-SHORT-001",
+      "file": "src/schemas/url.py",
+      "severity": "medium",
+      "issue": "is_active field is exposed in ShortenResponse and AnalyticsResponse but is not defined in the API contract spec (specs/url-shortener.yaml). This is an undocumented field that clients may depend on without spec backing.",
+      "recommendation": "Either add is_active to the API contract in the spec or remove it from the response schemas. The is_active column can remain in the model for internal use without API exposure."
+    },
+    {
+      "requirement_id": "REQ-SHORT-004",
+      "file": "src/repositories/url_repository.py",
+      "severity": "medium",
+      "issue": "is_active flag exists on ShortenedURL but is never checked in queries. Deactivated URLs (is_active=False) still redirect and appear in duplicate lookups. The soft-delete mechanism is structurally present but functionally inert.",
+      "recommendation": "Add .filter(ShortenedURL.is_active == True) to get_by_short_code() and get_by_original_url(). Alternatively, defer soft-delete to a future iteration and remove is_active from response schemas to avoid exposing an incomplete feature."
+    },
+    {
+      "requirement_id": "REQ-SHORT-007",
+      "file": "src/services/validation_service.py",
+      "severity": "medium",
+      "issue": "Blocklist is loaded from disk via _load_blocklist() on every call to check_blocklist(). For high-traffic deployments this adds unnecessary I/O latency per request and re-parses the file repeatedly.",
+      "recommendation": "Cache the blocklist in a module-level variable loaded once at import time or on first call, with an optional TTL-based refresh. Use functools.lru_cache or a simple global with a timestamp check."
+    },
+    {
+      "requirement_id": "REQ-SHORT-005",
+      "file": "src/services/url_service.py",
+      "severity": "medium",
+      "issue": "Duplicate URL detection matches on normalized original_url only, ignoring expires_at. Submitting the same URL with a different expires_at returns the existing mapping with the original expiry, silently discarding the new value.",
+      "recommendation": "Document this as intentional idempotent behavior (same URL always returns same short code). If per-expiry uniqueness is desired, include expires_at in the duplicate lookup key."
+    },
+    {
+      "requirement_id": "REQ-SHORT-014",
+      "file": "src/main.py",
+      "severity": "low",
+      "issue": "Unhandled exceptions (e.g., database connection failures, SQLAlchemy IntegrityError) bypass the AppError handler and return FastAPI's default 500 response, which does not follow the error envelope structure required by REQ-SHORT-014.",
+      "recommendation": "Add a catch-all Exception handler in main.py that returns {\"error\": {\"code\": \"INTERNAL_ERROR\", \"message\": \"An unexpected error occurred\"}} with status 500."
+    },
+    {
+      "requirement_id": "REQ-SHORT-004",
+      "file": "src/main.py",
+      "severity": "low",
+      "issue": "GET /{short_code} is a catch-all route that matches any single-segment path. It currently works because it is registered after /health and /api/v1/* routers, but this ordering dependency is implicit and fragile.",
+      "recommendation": "Add a comment in main.py documenting that the redirect router MUST be included last. Consider adding short_code pattern validation to further narrow the catch-all."
+    },
+    {
+      "requirement_id": "REQ-SHORT-006",
+      "file": "src/schemas/url.py",
+      "severity": "low",
+      "issue": "URL format validation is performed in both the Pydantic ShortenRequest validator and validation_service.validate_url(). The Pydantic check runs first in the API flow, making the service-layer check redundant for HTTP requests.",
+      "recommendation": "Keep both as defense-in-depth. The Pydantic validator protects the API layer; validate_url() protects programmatic callers of the service layer. No change needed, but document the rationale."
+    },
+    {
+      "requirement_id": "REQ-SHORT-011",
+      "file": "src/services/analytics_service.py",
+      "severity": "low",
+      "issue": "GET /api/v1/analytics/{short_code} returns analytics for expired and deactivated URLs without distinction. The spec does not clarify whether analytics should be restricted for expired URLs.",
+      "recommendation": "Document as intentional: analytics data remains accessible regardless of URL state, as historical data is valuable for reporting."
+    },
+    {
+      "requirement_id": "NFR-SHORT-006",
+      "file": "src/main.py",
+      "severity": "low",
+      "issue": "No HTTPS enforcement. NFR-SHORT-006 requires HTTPS with TLS 1.2+ for all production endpoints. The application serves HTTP without redirect.",
+      "recommendation": "HTTPS termination is typically handled at the reverse proxy layer (nginx, ALB). Document this as a deployment requirement. Optionally add HSTS headers via middleware."
+    }
+  ]
+}

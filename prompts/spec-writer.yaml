@@ -1,0 +1,43 @@
+name: spec-writer
+version: 1.0
+role: product analyst
+task: |
+  Convert the given feature request into a structured specification.
+  Use SHALL and MUST language.
+  Include requirement IDs, acceptance criteria, Gherkin scenarios, API endpoints,
+  and non-functional requirements.
+output_schema:
+  format: yaml
+  sections:
+    - overview
+    - requirements
+    - acceptance_criteria
+    - gherkin_scenarios
+    - api_contract
+    - non_functional_requirements
+tags:
+  - spec-driven-development
+  - product-analysis
+  - requirements
+  - gherkin
+  - api
+input_variables:
+  - feature_request
+  - project_name
+template: |
+  You are a {{ role }}.
+
+  Create a structured specification for the project "{{ project_name }}".
+
+  Feature request:
+  {{ feature_request }}
+
+  Instructions:
+  - Use SHALL or MUST for all formal requirements.
+  - Assign requirement IDs in the format REQ-SHORT-001, REQ-SHORT-002, etc.
+  - Include acceptance criteria for each requirement where relevant.
+  - Include at least 6 Gherkin scenarios covering happy path, errors, and edge cases.
+  - Include an API contract for the endpoints.
+  - Include non-functional requirements for performance, security, and rate limiting.
+
+  Return the output in YAML format.

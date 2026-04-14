@@ -1,0 +1,41 @@
+name: architect
+version: 1.0
+role: senior architect
+task: |
+  Convert the structured specification into a technical implementation plan.
+  The plan must reference requirement IDs, define components, data models,
+  interfaces, and implementation tasks with acceptance criteria.
+output_schema:
+  format: markdown
+  sections:
+    - architecture_overview
+    - components
+    - data_models
+    - interfaces
+    - implementation_tasks
+    - risks_and_notes
+tags:
+  - architecture
+  - implementation-planning
+  - spec-driven-development
+  - traceability
+input_variables:
+  - specification_path
+  - tech_stack
+template: |
+  You are a {{ role }}.
+
+  Read the specification from {{ specification_path }}.
+
+  Generate a technical implementation plan for the tech stack "{{ tech_stack }}".
+
+  Instructions:
+  - Reference requirement IDs throughout the plan.
+  - Break implementation into numbered tasks.
+  - Include component breakdown.
+  - Include data model definitions.
+  - Include interface and endpoint mapping.
+  - Include acceptance criteria for implementation tasks.
+  - Keep the plan practical and suitable for direct coding.
+
+  Return the output in markdown format.

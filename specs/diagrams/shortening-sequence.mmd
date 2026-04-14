@@ -1,0 +1,76 @@
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant RL as RateLimiter
+    participant R as Router
+    participant US as URLService
+    participant VS as ValidationService
+    participant UR as URLRepository
+    participant CG as CodeGenerator
+    participant DB as SQLite
+
+    C->>RL: POST /api/v1/shorten {url, expires_at?}
+
+    Note over RL: NFR-SHORT-004: 100 req/min/IP
+    alt Rate limit exceeded
+        RL-->>C: 429 RATE_LIMIT_EXCEEDED + Retry-After
+    end
+
+    RL->>R: Forward request
+    R->>R: Parse ShortenRequest (Pydantic, max 2048 chars)
+
+    alt Pydantic validation fails
+        R-->>C: 400 INVALID_URL or MISSING_FIELD
+    end
+
+    R->>US: shorten_url(db, url, expires_at)
+
+    Note over US,VS: REQ-SHORT-006: Format validation
+    US->>VS: validate_url(url)
+    alt Invalid format or length
+        VS-->>C: 400 INVALID_URL
+    end
+
+    Note over US,VS: REQ-SHORT-007: Blocklist check (cached)
+    US->>VS: check_blocklist(url)
+    alt Malicious domain
+        VS-->>C: 422 MALICIOUS_URL
+    end
+
+    Note over US,VS: REQ-SHORT-005: Duplicate detection
+    US->>VS: normalize_url(url)
+    VS-->>US: normalized_url
+    US->>UR: get_by_original_url(db, normalized_url)
+    UR->>DB: SELECT WHERE original_url = ?
+    DB-->>UR: row or null
+
+    alt Duplicate found (idempotent)
+        UR-->>US: existing ShortenedURL
+        US-->>R: (record, 200)
+        R-->>C: 200 ShortenResponse (existing short_code)
+    end
+
+    Note over US,VS: REQ-SHORT-012: Expiry validation
+    US->>VS: validate_expires_at(expires_at)
+    alt Past datetime
+        VS-->>C: 400 INVALID_URL
+    end
+
+    Note over US,CG: REQ-SHORT-002: Code generation
+    US->>CG: generate_unique_code(db, max_retries=5)
+    loop Retry on collision (up to 5x)
+        CG->>CG: secrets.choice(a-zA-Z0-9) × 7
+        CG->>DB: SELECT id WHERE short_code = ?
+        DB-->>CG: null (no collision)
+    end
+    CG-->>US: short_code
+
+    Note over US,DB: REQ-SHORT-003: Persist mapping
+    US->>UR: create(db, short_code, normalized_url, expires_at)
+    UR->>DB: INSERT INTO shortened_urls
+    DB-->>UR: committed
+    UR-->>US: ShortenedURL
+
+    US-->>R: (record, 201)
+    R->>R: build_short_url(short_code)
+    R-->>C: 201 ShortenResponse {short_code, short_url, original_url, created_at}

@@ -1,0 +1,696 @@
+overview:
+  project_name: URL Shortener Service
+  version: 2.0
+  description: >
+    A RESTful URL shortening service that converts long URLs into unique short codes,
+    provides redirection, tracks analytics (click count, last accessed, referrer),
+    supports optional expiration dates, and validates input URLs against invalid formats,
+    duplicates, and known malicious links.
+
+requirements:
+  # --- Core URL Shortening ---
+  - id: REQ-SHORT-001
+    title: Accept and Shorten Valid URLs
+    description: >
+      The system SHALL accept a valid long URL via the API and return a shortened
+      URL containing a unique short code.
+    priority: high
+    acceptance_criteria:
+      - A POST request with a valid URL MUST return HTTP 201 with the shortened URL.
+      - The response MUST include the fields short_code, short_url, original_url, and created_at.
+
+  - id: REQ-SHORT-002
+    title: Unique Short Code Generation
+    description: >
+      The system SHALL generate a short code that is unique across all stored mappings.
+      The code MUST be a random alphanumeric string between 6 and 10 characters (a-z, A-Z, 0-9).
+    priority: high
+    acceptance_criteria:
+      - Each generated short code MUST be unique; no two URLs SHALL share the same code.
+      - The short code MUST match the regex pattern ^[a-zA-Z0-9]{6,10}$.
+      - The system MUST retry generation if a collision is detected, up to 5 attempts, before returning HTTP 500.
+
+  - id: REQ-SHORT-003
+    title: URL Persistence
+    description: >
+      The system SHALL persist every URL mapping (short code, original URL, created_at,
+      expires_at) to a durable data store. Data MUST survive application restarts.
+    priority: high
+    acceptance_criteria:
+      - All URL mappings MUST be stored in a persistent database (not in-memory only).
+      - Each record MUST contain at minimum short_code, original_url, created_at, and expires_at fields.
+      - Data MUST be retrievable after an application restart without loss.
+
+  # --- Redirect ---
+  - id: REQ-SHORT-004
+    title: Redirect to Original URL
+    description: >
+      The system SHALL redirect any GET request to a valid, non-expired short code
+      to the corresponding original URL using HTTP 302 Found.
+    priority: high
+    acceptance_criteria:
+      - A GET request to /{short_code} MUST return HTTP 302 with a Location header set to the original URL.
+      - The redirect MUST use HTTP 302 (temporary) to allow analytics tracking and future URL changes.
+
+  # --- Duplicate / Idempotency ---
+  - id: REQ-SHORT-005
+    title: Duplicate URL Handling (Idempotency)
+    description: >
+      The system SHALL detect when a submitted URL has already been shortened and
+      return the existing short code instead of creating a duplicate mapping.
+    priority: high
+    acceptance_criteria:
+      - If the exact same original URL already exists in the data store, the system MUST return the existing mapping.
+      - The response for a duplicate MUST return HTTP 200 (not 201) to distinguish from new creation.
+      - URL comparison MUST be exact string match after normalization (trimming trailing slashes, lowercasing the scheme and host).
+
+  # --- Validation ---
+  - id: REQ-SHORT-006
+    title: URL Format Validation
+    description: >
+      The system SHALL validate that submitted URLs conform to RFC 3986 and use
+      only http or https schemes. Invalid URLs MUST be rejected.
+    priority: high
+    acceptance_criteria:
+      - URLs that do not conform to RFC 3986 MUST be rejected with HTTP 400.
+      - URLs with schemes other than http or https MUST be rejected with HTTP 400.
+      - The error response MUST include error code INVALID_URL and a descriptive message.
+      - Empty or missing URL fields MUST be rejected with HTTP 400 and error code MISSING_FIELD.
+
+  - id: REQ-SHORT-007
+    title: Malicious URL Detection
+    description: >
+      The system SHALL check every submitted URL against a configurable blocklist
+      of known malicious domains and URL patterns. Malicious URLs MUST be rejected.
+    priority: high
+    acceptance_criteria:
+      - URLs matching entries in the blocklist MUST be rejected with HTTP 422.
+      - The error response MUST include error code MALICIOUS_URL.
+      - The blocklist MUST be configurable (file-based or database-backed) without code changes.
+      - The blocklist check MUST occur before any persistence or short code generation.
+
+  # --- Analytics ---
+  - id: REQ-SHORT-008
+    title: Click Count Tracking
+    description: >
+      The system SHALL increment a click counter for a short URL each time
+      a redirect is successfully performed.
+    priority: medium
+    acceptance_criteria:
+      - Each successful redirect (HTTP 302) MUST increment the click_count by exactly 1.
+      - The click count MUST be an integer starting at 0 when the URL is created.
+      - The click count MUST be accurate under concurrent access (no lost updates).
+
+  - id: REQ-SHORT-009
+    title: Last Accessed Timestamp Tracking
+    description: >
+      The system SHALL record the timestamp of the most recent redirect
+      for each short URL.
+    priority: medium
+    acceptance_criteria:
+      - Each successful redirect MUST update the last_accessed field to the current UTC timestamp.
+      - The last_accessed field MUST be null if the URL has never been accessed.
+      - The timestamp MUST be stored in ISO 8601 format with UTC timezone.
+
+  - id: REQ-SHORT-010
+    title: Referrer Tracking
+    description: >
+      The system SHALL capture the Referer header from redirect requests
+      and store aggregated referrer data per short URL.
+    priority: medium
+    acceptance_criteria:
+      - If a Referer header is present on a redirect request, the system MUST record it.
+      - If no Referer header is present, the system MUST record the referrer as null (direct traffic).
+      - Referrer data MUST be aggregated as a list of (referrer, count) pairs.
+      - Referrer data MUST be returned in the analytics endpoint response.
+
+  - id: REQ-SHORT-011
+    title: Analytics Retrieval
+    description: >
+      The system SHALL provide an API endpoint to retrieve analytics data
+      for a given short code, including click count, last accessed timestamp,
+      and referrer breakdown.
+    priority: medium
+    acceptance_criteria:
+      - A GET request to /api/v1/analytics/{short_code} MUST return the analytics data.
+      - The response MUST include short_code, original_url, created_at, click_count, last_accessed, and referrers.
+      - If the short code does not exist, the system MUST return HTTP 404.
+
+  # --- Expiry ---
+  - id: REQ-SHORT-012
+    title: Optional URL Expiration
+    description: >
+      The system SHALL allow an optional expires_at field when creating a short URL.
+      If omitted, the URL SHALL have no expiration and persist indefinitely.
+    priority: medium
+    acceptance_criteria:
+      - The expires_at field MUST accept an ISO 8601 datetime string in UTC.
+      - If expires_at is provided, it MUST be a future datetime; past values MUST be rejected with HTTP 400.
+      - If expires_at is omitted or null, the URL MUST NOT expire.
+
+  - id: REQ-SHORT-013
+    title: Expiry Enforcement on Redirect
+    description: >
+      The system SHALL check the expiration status before performing a redirect.
+      Expired URLs MUST NOT redirect and MUST return an error.
+    priority: medium
+    acceptance_criteria:
+      - If the current UTC time is past the expires_at value, the system MUST return HTTP 410 Gone.
+      - The error response MUST include error code URL_EXPIRED and a descriptive message.
+      - Expired URLs MUST NOT increment click count or update analytics.
+
+  # --- Error Handling ---
+  - id: REQ-SHORT-014
+    title: Consistent Error Response Format
+    description: >
+      The system SHALL return all error responses in a consistent JSON structure
+      with an error object containing a machine-readable code and a human-readable message.
+    priority: high
+    acceptance_criteria:
+      - All error responses MUST follow the structure {"error": {"code": "<CODE>", "message": "<text>"}}.
+      - The system MUST use the following error codes consistently:
+          INVALID_URL for malformed URLs (HTTP 400),
+          MISSING_FIELD for absent required fields (HTTP 400),
+          NOT_FOUND for unknown short codes (HTTP 404),
+          URL_EXPIRED for expired URLs (HTTP 410),
+          MALICIOUS_URL for blocked URLs (HTTP 422),
+          RATE_LIMIT_EXCEEDED for throttled requests (HTTP 429),
+          INTERNAL_ERROR for unexpected server failures (HTTP 500).
+      - All responses MUST include the Content-Type header set to application/json.
+
+gherkin_scenarios:
+  - id: GHK-SHORT-001
+    title: Successfully shorten a new valid URL
+    scenario: |
+      Feature: URL Shortening
+
+      Scenario: Successfully shorten a valid URL
+        Given the API is available
+        And the URL "https://www.example.com/very/long/path?query=value" has not been shortened before
+        When I send a POST request to "/api/v1/shorten" with JSON body:
+          """
+          {"url": "https://www.example.com/very/long/path?query=value"}
+          """
+        Then the response status code should be 201
+        And the response Content-Type should be "application/json"
+        And the response body should contain field "short_code" matching ^[a-zA-Z0-9]{6,10}$
+        And the response body should contain field "short_url"
+        And the response body should contain field "original_url" equal to "https://www.example.com/very/long/path?query=value"
+        And the response body should contain field "created_at" as a valid ISO 8601 timestamp
+
+  - id: GHK-SHORT-002
+    title: Redirect via short code and track analytics
+    scenario: |
+      Scenario: Redirect to original URL and record analytics
+        Given a short code "abc123" exists mapping to "https://www.example.com/page"
+        And the short URL has not expired
+        And the current click count for "abc123" is 5
+        When I send a GET request to "/abc123" with Referer header "https://twitter.com"
+        Then the response status code should be 302
+        And the "Location" header should be "https://www.example.com/page"
+        And the click count for "abc123" should now be 6
+        And the last_accessed for "abc123" should be updated to the current UTC time
+        And the referrers for "abc123" should include "https://twitter.com"
+
+  - id: GHK-SHORT-003
+    title: Reject an invalid URL format
+    scenario: |
+      Scenario: Reject a malformed URL
+        Given the API is available
+        When I send a POST request to "/api/v1/shorten" with JSON body:
+          """
+          {"url": "not-a-valid-url"}
+          """
+        Then the response status code should be 400
+        And the response body "error.code" should be "INVALID_URL"
+        And the response body "error.message" should be "Invalid URL format"
+
+  - id: GHK-SHORT-004
+    title: Return existing short code for duplicate URL (idempotency)
+    scenario: |
+      Scenario: Return existing mapping when the same URL is submitted again
+        Given the URL "https://www.example.com/existing" was previously shortened to "xyz789"
+        When I send a POST request to "/api/v1/shorten" with JSON body:
+          """
+          {"url": "https://www.example.com/existing"}
+          """
+        Then the response status code should be 200
+        And the response body "short_code" should be "xyz789"
+        And no new record should be created in the data store
+
+  - id: GHK-SHORT-005
+    title: Expired short URL returns 410 Gone
+    scenario: |
+      Scenario: Attempt to access an expired short URL
+        Given a short code "exp001" exists with expires_at "2024-01-01T00:00:00Z"
+        And the current UTC time is after "2024-01-01T00:00:00Z"
+        When I send a GET request to "/exp001"
+        Then the response status code should be 410
+        And the response body "error.code" should be "URL_EXPIRED"
+        And the response body "error.message" should be "URL has expired"
+        And the click count for "exp001" should NOT be incremented
+
+  - id: GHK-SHORT-006
+    title: Non-existent short code returns 404
+    scenario: |
+      Scenario: Access a short code that does not exist
+        Given no short code "nonexist" exists in the system
+        When I send a GET request to "/nonexist"
+        Then the response status code should be 404
+        And the response body "error.code" should be "NOT_FOUND"
+        And the response body "error.message" should be "Short URL not found"
+
+  - id: GHK-SHORT-007
+    title: Reject a malicious URL
+    scenario: |
+      Scenario: Reject a URL that appears on the blocklist
+        Given the API is available
+        And the domain "malicious.example.com" is on the blocklist
+        When I send a POST request to "/api/v1/shorten" with JSON body:
+          """
+          {"url": "https://malicious.example.com/phishing"}
+          """
+        Then the response status code should be 422
+        And the response body "error.code" should be "MALICIOUS_URL"
+        And the response body "error.message" should be "URL is flagged as malicious"
+        And no record should be created in the data store
+
+  - id: GHK-SHORT-008
+    title: Retrieve analytics for a short URL
+    scenario: |
+      Scenario: Retrieve click analytics for a shortened URL
+        Given a short code "abc123" exists and has been accessed 42 times
+        And the last access was at "2025-06-10T14:22:00Z"
+        And 30 clicks came from "https://twitter.com" and 12 from direct traffic
+        When I send a GET request to "/api/v1/analytics/abc123"
+        Then the response status code should be 200
+        And the response body "click_count" should be 42
+        And the response body "last_accessed" should be "2025-06-10T14:22:00Z"
+        And the response body "referrers" should contain {"referrer": "https://twitter.com", "count": 30}
+        And the response body "referrers" should contain {"referrer": null, "count": 12}
+
+api_contract:
+  base_url: /api/v1
+  endpoints:
+    # --- POST /api/v1/shorten ---
+    - method: POST
+      path: /api/v1/shorten
+      description: Create a shortened URL from a long URL.
+      request_body:
+        content_type: application/json
+        schema:
+          type: object
+          required:
+            - url
+          properties:
+            url:
+              type: string
+              description: The long URL to shorten. MUST be a valid http or https URL per RFC 3986.
+              example: "https://www.example.com/very/long/path?query=value"
+            expires_at:
+              type: string
+              format: date-time
+              nullable: true
+              description: >
+                Optional UTC expiration datetime in ISO 8601 format.
+                If provided, MUST be a future datetime. If omitted, the URL does not expire.
+              example: "2025-12-31T23:59:59Z"
+      responses:
+        201:
+          description: URL successfully shortened (new mapping created).
+          schema:
+            type: object
+            properties:
+              short_code:
+                type: string
+                pattern: "^[a-zA-Z0-9]{6,10}$"
+                description: The generated unique short code.
+              short_url:
+                type: string
+                description: The full short URL (base URL + short code).
+              original_url:
+                type: string
+                description: The original long URL that was submitted.
+              expires_at:
+                type: string
+                format: date-time
+                nullable: true
+                description: Expiration datetime in UTC, or null if no expiry.
+              created_at:
+                type: string
+                format: date-time
+                description: Timestamp of when the mapping was created (UTC).
+          example:
+            short_code: "abc123"
+            short_url: "https://short.url/abc123"
+            original_url: "https://www.example.com/very/long/path"
+            expires_at: "2025-12-31T23:59:59Z"
+            created_at: "2025-01-15T10:30:00Z"
+        200:
+          description: URL was already shortened; returns existing mapping (idempotent).
+          schema:
+            type: object
+            properties:
+              short_code:
+                type: string
+              short_url:
+                type: string
+              original_url:
+                type: string
+              expires_at:
+                type: string
+                format: date-time
+                nullable: true
+              created_at:
+                type: string
+                format: date-time
+          example:
+            short_code: "abc123"
+            short_url: "https://short.url/abc123"
+            original_url: "https://www.example.com/very/long/path"
+            expires_at: null
+            created_at: "2025-01-10T08:00:00Z"
+        400:
+          description: Invalid request — malformed URL, unsupported scheme, or missing required field.
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: ["INVALID_URL", "MISSING_FIELD"]
+                  message:
+                    type: string
+          examples:
+            invalid_url:
+              error:
+                code: "INVALID_URL"
+                message: "Invalid URL format"
+            missing_field:
+              error:
+                code: "MISSING_FIELD"
+                message: "The 'url' field is required"
+            invalid_scheme:
+              error:
+                code: "INVALID_URL"
+                message: "Only http and https schemes are supported"
+            past_expiry:
+              error:
+                code: "INVALID_URL"
+                message: "expires_at must be a future datetime"
+        422:
+          description: URL is flagged as malicious by the blocklist.
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: ["MALICIOUS_URL"]
+                  message:
+                    type: string
+          example:
+            error:
+              code: "MALICIOUS_URL"
+              message: "URL is flagged as malicious"
+        429:
+          description: Rate limit exceeded.
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: ["RATE_LIMIT_EXCEEDED"]
+                  message:
+                    type: string
+          headers:
+            Retry-After:
+              type: integer
+              description: Seconds until the client may retry.
+          example:
+            error:
+              code: "RATE_LIMIT_EXCEEDED"
+              message: "Too many requests. Please try again later."
+
+    # --- GET /{short_code} ---
+    - method: GET
+      path: /{short_code}
+      description: Redirect to the original URL associated with the given short code.
+      parameters:
+        - name: short_code
+          in: path
+          required: true
+          type: string
+          pattern: "^[a-zA-Z0-9]{6,10}$"
+          description: The unique short code to resolve.
+      responses:
+        302:
+          description: Redirect to the original URL (temporary redirect for analytics tracking).
+          headers:
+            Location:
+              type: string
+              description: The original long URL.
+              example: "https://www.example.com/very/long/path"
+        404:
+          description: Short code not found.
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: ["NOT_FOUND"]
+                  message:
+                    type: string
+          example:
+            error:
+              code: "NOT_FOUND"
+              message: "Short URL not found"
+        410:
+          description: Short URL has expired.
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: ["URL_EXPIRED"]
+                  message:
+                    type: string
+          example:
+            error:
+              code: "URL_EXPIRED"
+              message: "URL has expired"
+
+    # --- GET /api/v1/analytics/{short_code} ---
+    - method: GET
+      path: /api/v1/analytics/{short_code}
+      description: Retrieve analytics data for a shortened URL.
+      parameters:
+        - name: short_code
+          in: path
+          required: true
+          type: string
+          pattern: "^[a-zA-Z0-9]{6,10}$"
+          description: The unique short code to retrieve analytics for.
+      responses:
+        200:
+          description: Analytics data for the short URL.
+          schema:
+            type: object
+            properties:
+              short_code:
+                type: string
+                description: The short code.
+              original_url:
+                type: string
+                description: The original long URL.
+              created_at:
+                type: string
+                format: date-time
+                description: When the mapping was created (UTC).
+              expires_at:
+                type: string
+                format: date-time
+                nullable: true
+                description: Expiration datetime or null.
+              click_count:
+                type: integer
+                minimum: 0
+                description: Total number of redirects performed.
+              last_accessed:
+                type: string
+                format: date-time
+                nullable: true
+                description: Timestamp of the most recent redirect, or null if never accessed.
+              referrers:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    referrer:
+                      type: string
+                      nullable: true
+                      description: The referrer URL, or null for direct traffic.
+                    count:
+                      type: integer
+                      minimum: 1
+                      description: Number of clicks from this referrer.
+                description: Aggregated referrer breakdown.
+          example:
+            short_code: "abc123"
+            original_url: "https://www.example.com/very/long/path"
+            created_at: "2025-01-15T10:30:00Z"
+            expires_at: "2025-12-31T23:59:59Z"
+            click_count: 142
+            last_accessed: "2025-06-10T14:22:00Z"
+            referrers:
+              - referrer: "https://twitter.com"
+                count: 87
+              - referrer: "https://google.com"
+                count: 42
+              - referrer: null
+                count: 13
+        404:
+          description: Short code not found.
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: ["NOT_FOUND"]
+                  message:
+                    type: string
+          example:
+            error:
+              code: "NOT_FOUND"
+              message: "Short URL not found"
+
+    # --- DELETE /api/v1/shorten/{short_code} ---
+    - method: DELETE
+      path: /api/v1/shorten/{short_code}
+      description: Delete a shortened URL and its associated analytics data.
+      parameters:
+        - name: short_code
+          in: path
+          required: true
+          type: string
+          pattern: "^[a-zA-Z0-9]{6,10}$"
+          description: The unique short code to delete.
+      responses:
+        204:
+          description: URL and analytics successfully deleted. No response body.
+        404:
+          description: Short code not found.
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: ["NOT_FOUND"]
+                  message:
+                    type: string
+          example:
+            error:
+              code: "NOT_FOUND"
+              message: "Short URL not found"
+
+non_functional_requirements:
+  - id: NFR-SHORT-001
+    category: Performance
+    description: >
+      The POST /api/v1/shorten endpoint SHALL respond within 300ms
+      at the 95th percentile under a sustained load of 500 requests per second.
+    acceptance_criteria:
+      - p95 latency MUST be <= 300ms measured over a 5-minute window.
+      - p99 latency MUST be <= 500ms under the same conditions.
+
+  - id: NFR-SHORT-002
+    category: Performance
+    description: >
+      The GET /{short_code} redirect endpoint SHALL respond within 50ms
+      at the 95th percentile, excluding network latency to the client.
+    acceptance_criteria:
+      - p95 latency MUST be <= 50ms measured at the application layer.
+      - The redirect lookup SHOULD use an in-memory cache to achieve this target.
+
+  - id: NFR-SHORT-003
+    category: Scalability
+    description: >
+      The system SHALL support at least 1,000 concurrent connections
+      without response time degradation beyond stated latency thresholds.
+    acceptance_criteria:
+      - Load tests with 1,000 concurrent users MUST pass without HTTP 5xx errors exceeding 0.1%.
+      - The system SHOULD be horizontally scalable behind a load balancer.
+
+  - id: NFR-SHORT-004
+    category: Rate Limiting
+    description: >
+      The system SHALL enforce rate limiting on the POST /api/v1/shorten endpoint
+      to prevent abuse. The limit SHALL be 100 requests per minute per IP address.
+    acceptance_criteria:
+      - Requests exceeding the limit MUST receive HTTP 429 with a Retry-After header.
+      - The rate limiter MUST use a sliding window or token bucket algorithm.
+      - Rate limit state MUST be shared across application instances (e.g., via Redis).
+
+  - id: NFR-SHORT-005
+    category: Security
+    description: >
+      The system SHALL sanitize all user input to prevent injection attacks,
+      including SQL injection and XSS via URL payloads.
+    acceptance_criteria:
+      - All database queries MUST use parameterized statements or an ORM; no raw string concatenation.
+      - URL values MUST be HTML-encoded before rendering in any non-redirect response.
+
+  - id: NFR-SHORT-006
+    category: Security
+    description: >
+      The API SHALL require HTTPS (TLS 1.2 or higher) for all endpoints in production.
+      HTTP requests MUST be redirected to HTTPS.
+    acceptance_criteria:
+      - The server MUST NOT serve any API response over plain HTTP in production.
+      - TLS certificates MUST be valid and not self-signed in production.
+
+  - id: NFR-SHORT-007
+    category: Availability
+    description: >
+      The system SHALL target 99.9% uptime (no more than 43.8 minutes downtime per month),
+      measured by successful responses on the health check endpoint.
+    acceptance_criteria:
+      - A GET /health endpoint MUST return HTTP 200 when the service is operational.
+      - Downtime MUST be calculated as periods where /health returns non-200 or is unreachable.
+
+  - id: NFR-SHORT-008
+    category: Data Integrity
+    description: >
+      All timestamps MUST be stored and returned in UTC using ISO 8601 format
+      (e.g., 2025-01-15T10:30:00Z). The system MUST NOT store or return local time offsets.
+    acceptance_criteria:
+      - All datetime fields in API responses MUST end with "Z" (UTC designator).
+      - The database MUST store timestamps in a timezone-aware UTC column or equivalent.
+
+  - id: NFR-SHORT-009
+    category: Concurrency
+    description: >
+      Analytics updates (click count, last accessed, referrer) MUST be safe under
+      concurrent access. Lost updates due to race conditions are not acceptable.
+    acceptance_criteria:
+      - Click count increments MUST use atomic database operations (e.g., UPDATE ... SET click_count = click_count + 1).
+      - Referrer inserts MUST use upsert semantics to safely handle concurrent writes.
